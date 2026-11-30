@@ -44,9 +44,23 @@ func (s *Server) authNone(conn ssh.ConnMetadata) (*ssh.Permissions, error) {
 // keys would have been accepted by authPublicKey. So a stable client that
 // gets here has no key, and is told how to make one instead of only
 // "Permission denied". It asks nothing, so it never prompts.
+//
+// The account user gets here without a key, or after its keys were refused
+// for belonging to no account: it's told how to add one, see
+// SetAccountKeyHelp. Each handshake uses handshake.authNoKey, which knows
+// the refused keys; this one doesn't.
 func (s *Server) authNoKey(conn ssh.ConnMetadata, _ ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+	return nil, s.noKeyRefusal(conn, nil)
+}
+
+// noKeyRefusal is authNoKey's refusal for a client whose offered keys, if
+// any, were refused because they belong to no account (refused).
+func (s *Server) noKeyRefusal(conn ssh.ConnMetadata, refused []ssh.PublicKey) error {
+	if conn.User() == config.AccountSSHUser && s.accounts != nil {
+		return s.accountKeyRefusal(refused)
+	}
 	if conn.User() != config.StableSSHUser {
-		return nil, errors.New("keyboard-interactive authentication is not used")
+		return errors.New("keyboard-interactive authentication is not used")
 	}
 	msg := "\r\n  " + s.domain + ": " + config.StableSSHUser + "@ keeps the same URL for your SSH key, but your SSH client\r\n" +
 		"  has no key to offer. Create one, then connect again:\r\n\r\n" +
@@ -56,7 +70,7 @@ func (s *Server) authNoKey(conn ssh.ConnMetadata, _ ssh.KeyboardInteractiveChall
 	if note := s.FreeLimits().SignupNote; note != "" {
 		msg += "  " + note + "\r\n"
 	}
-	return nil, &ssh.BannerError{Err: errStableNeedsKey, Message: msg + "\r\n"}
+	return &ssh.BannerError{Err: errStableNeedsKey, Message: msg + "\r\n"}
 }
 
 // authPublicKey accepts any key offered by the stable user. The key identifies

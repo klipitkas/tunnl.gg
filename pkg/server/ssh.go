@@ -49,7 +49,7 @@ func (s *Server) HandleSSHConnection(conn net.Conn) {
 	handshakeStart := time.Now()
 	conn.SetDeadline(handshakeStart.Add(config.SSHHandshakeTimeout))
 	heard := newHeardConn(conn)
-	sshConn, chans, reqs, err := ssh.NewServerConn(heard, s.sshConfig)
+	sshConn, chans, reqs, err := ssh.NewServerConn(heard, s.handshakeConfig())
 	s.endHandshake(clientIP)
 	if err != nil {
 		s.metrics.sshFailed(err)
