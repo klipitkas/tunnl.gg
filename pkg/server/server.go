@@ -64,6 +64,7 @@ type Server struct {
 	totalConnections uint64
 	totalRequests    uint64
 	metrics          relayMetrics // served by StatsHandler at /metrics
+	refusals         refusalLog   // stable-gate refusals, logged sparingly
 
 	// Abuse protection
 	abuseTracker  *AbuseTracker

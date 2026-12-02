@@ -502,6 +502,7 @@ func (s *Server) writeMetrics(w io.Writer) {
 	p.single("tunnl_tunnels_limit", "gauge", "Tunnel admission cap (MAX_TOTAL_TUNNELS).", uint64(st.MaxTotalTunnels))
 	p.single("tunnl_ssh_client_ips", "gauge", "Client IPs (IPv6 by /64) with an admitted SSH connection.", uint64(st.UniqueIPs))
 	p.single("tunnl_ssh_connections_total", "counter", "SSH connections admitted after the handshake.", st.TotalConnections)
+	p.single("tunnl_stable_refused_total", "counter", "Stable connections the stable gate refused.", s.refusals.total.Load())
 	p.single("tunnl_ssh_rate_limited_total", "counter", "SSH connections over the per-IP connection rate.", st.TotalRateLimited)
 	p.single("tunnl_blocked_ips", "gauge", "IPs blocked from connecting over SSH.", uint64(st.BlockedIPs))
 	p.single("tunnl_blocked_total", "counter", "IP blocks.", st.TotalBlocked)

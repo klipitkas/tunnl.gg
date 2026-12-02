@@ -69,7 +69,11 @@ func (s *Server) HandleSSHConnection(conn net.Conn) {
 	acct := connAccount(sshConn)
 	if acct == nil {
 		if msg := s.stableRefusal(sshConn); msg != "" {
-			log.Printf("Stable connection refused from %s: its key didn't pass the stable gate", clientIP)
+			fp := "unknown key"
+			if key, _ := sshConn.Permissions.ExtraData[stableKey{}].(ssh.PublicKey); key != nil {
+				fp = ssh.FingerprintSHA256(key)
+			}
+			s.refusals.refused(clientIP, fp, time.Now())
 			go ssh.DiscardRequests(reqs)
 			s.sendAndClose(sshConn, chans, msg, 1)
 			return
