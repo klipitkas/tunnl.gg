@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -55,5 +56,62 @@ func TestWebSocketCopyCountsOnlyWrittenBytes(t *testing.T) {
 		if n != 3 || !errors.Is(err, want) {
 			t.Errorf("short write: bytes=%d err=%v, want 3 and %v", n, err, want)
 		}
+	}
+}
+
+func TestRelayWebSocket_UnidirectionalTrafficStaysAlive(t *testing.T) {
+	c1, s1 := net.Pipe()
+	c2, s2 := net.Pipe()
+	defer c1.Close()
+	defer s1.Close()
+	defer c2.Close()
+	defer s2.Close()
+
+	// Backend streams every 20ms for 240ms (> 100ms idleTimeout) while client stays silent.
+	go func() {
+		for range 12 {
+			if _, err := s2.Write([]byte("ping")); err != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		s2.Close()
+	}()
+
+	var received atomic.Int64
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 64)
+		for {
+			n, err := c1.Read(buf)
+			received.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	toBackend, toClient := relayWebSocket(s1, c2, 1<<20, 100*time.Millisecond)
+	<-readDone
+
+	if toBackend != 0 || toClient != 48 || received.Load() != 48 {
+		t.Fatalf("unidirectional stream: toBackend=%d toClient=%d received=%d, want 0, 48, 48",
+			toBackend, toClient, received.Load())
+	}
+}
+
+func TestRelayWebSocket_IdleClosesBoth(t *testing.T) {
+	c1, s1 := net.Pipe()
+	c2, s2 := net.Pipe()
+	defer c1.Close()
+	defer s1.Close()
+	defer c2.Close()
+	defer s2.Close()
+
+	start := time.Now()
+	relayWebSocket(s1, c2, 1<<20, 60*time.Millisecond)
+	if elapsed := time.Since(start); elapsed < 40*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("idle close took %v", elapsed)
 	}
 }

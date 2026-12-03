@@ -86,3 +86,69 @@ func TestE2E_StableGate(t *testing.T) {
 	}
 	openTunnel(t, srv, addr, anonymousClient(), echoBackend("random"))
 }
+
+func TestE2E_StableGateRateLimitsAndBlocksLoopingClient(t *testing.T) {
+	srv, addr := startSSHServer(t)
+	refused := newTestKey(t)
+	srv.SetStableGate(func(k ssh.PublicKey) string {
+		return "\r\n  Register this key first.\r\n\r\n"
+	})
+
+	dialAndRead := func() (string, error) {
+		client, err := ssh.Dial("tcp", addr, stableClient(refused))
+		if err != nil {
+			return "", err
+		}
+		defer client.Close()
+		session, err := client.NewSession()
+		if err != nil {
+			return "", err
+		}
+		stdout, _ := session.StdoutPipe()
+		out := &syncBuffer{}
+		copyDone := make(chan struct{})
+		go func() {
+			defer close(copyDone)
+			_, _ = io.Copy(out, stdout)
+		}()
+		if err := session.Shell(); err != nil {
+			return "", err
+		}
+		_ = session.Wait()
+		<-copyDone
+		return out.String(), nil
+	}
+
+	// First MaxConnectionsPerMinute refused connections see the gate message.
+	for i := range config.MaxConnectionsPerMinute {
+		out, err := dialAndRead()
+		if err != nil {
+			t.Fatalf("attempt %d: dial failed: %v", i+1, err)
+		}
+		if !strings.Contains(out, "Register this key first.") {
+			t.Fatalf("attempt %d: got %q, want gate message", i+1, out)
+		}
+	}
+
+	// Subsequent RateLimitViolationsMax attempts hit the connection rate limit
+	// and trigger an automatic IP block on the last violation.
+	for i := range config.RateLimitViolationsMax {
+		out, err := dialAndRead()
+		if err != nil {
+			t.Fatalf("violation %d: dial failed: %v", i+1, err)
+		}
+		if !strings.Contains(out, "connection rate limit exceeded") {
+			t.Fatalf("violation %d: got %q, want rate-limit error", i+1, out)
+		}
+	}
+
+	// Once blocked, the server drops the connection before the SSH handshake.
+	if _, err := dialAndRead(); err == nil {
+		t.Fatal("expected blocked IP to be dropped before SSH handshake, but dial succeeded")
+	}
+	blockedIPs, totalBlocked, totalRateLimited := srv.abuseTracker.GetStats()
+	if blockedIPs != 1 || totalBlocked != 1 || totalRateLimited != config.RateLimitViolationsMax {
+		t.Fatalf("abuse stats = (blockedIPs=%d, totalBlocked=%d, totalRateLimited=%d), want (1, 1, %d)",
+			blockedIPs, totalBlocked, totalRateLimited, config.RateLimitViolationsMax)
+	}
+}

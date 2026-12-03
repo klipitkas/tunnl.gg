@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -50,5 +52,43 @@ func TestProxyDeadlines_ProgressKeepsRequestAlive(t *testing.T) {
 	}
 	if err := r.Context().Err(); err != nil {
 		t.Fatalf("request making progress was canceled: %v", err)
+	}
+}
+
+func TestProxyDeadlines_HTTP2SlowTTFB(t *testing.T) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dw, r := newProxyDeadlines(r.Context(), w, r, 500*time.Millisecond)
+		defer dw.stop()
+
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		dw.WriteHeader(http.StatusOK)
+		_, _ = dw.Write([]byte("slow-ok"))
+	}))
+	ts.EnableHTTP2 = true
+	ts.Config.WriteTimeout = 60 * time.Millisecond
+	ts.Config.ReadTimeout = 60 * time.Millisecond
+	ts.StartTLS()
+	defer ts.Close()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+			ForceAttemptHTTP2: true,
+		},
+	}
+	defer client.CloseIdleConnections()
+
+	resp, err := client.Get(ts.URL)
+	if err != nil {
+		t.Fatalf("HTTP/2 slow-TTFB request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.ProtoMajor != 2 || resp.StatusCode != http.StatusOK || string(body) != "slow-ok" {
+		t.Fatalf("HTTP/2 slow-TTFB: proto=%s status=%d body=%q err=%v", resp.Proto, resp.StatusCode, string(body), err)
 	}
 }

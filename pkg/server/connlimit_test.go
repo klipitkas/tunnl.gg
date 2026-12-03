@@ -25,7 +25,10 @@ func TestConnLimiter(t *testing.T) {
 	c.release("a")
 	c.release("a")
 	c.release("b")
-	if len(c.counts) != 0 {
-		t.Errorf("released keys should be removed, got %v", c.counts)
+	if got := c.keyCount(); got != 0 {
+		t.Errorf("released keys should be removed, got %d keys", got)
+	}
+	if got := c.total(); got != 0 {
+		t.Errorf("total() = %d, want 0", got)
 	}
 }

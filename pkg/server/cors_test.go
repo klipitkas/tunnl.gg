@@ -48,7 +48,7 @@ func TestE2E_CORS(t *testing.T) {
 		t.Errorf("without the password: %d %v", r.StatusCode, r.Header)
 	}
 	auth := map[string]string{"Authorization": "Basic bWU6c2VjcmV0"}
-	if r := send(http.MethodGet, "https://app.example.com", auth); r.StatusCode != http.StatusOK || r.Header.Get("Access-Control-Allow-Origin") != "https://app.example.com" || r.Header.Get("Vary") != "Origin" {
+	if r := send(http.MethodGet, "https://app.example.com", auth); r.StatusCode != http.StatusOK || r.Header.Get("Access-Control-Allow-Origin") != "https://app.example.com" || len(r.Header.Values("Vary")) != 1 || r.Header.Get("Vary") != "Origin" {
 		t.Errorf("with the password: %d %v", r.StatusCode, r.Header)
 	}
 	// Other sites get nothing, and their preflight goes to the app like any request
@@ -58,10 +58,10 @@ func TestE2E_CORS(t *testing.T) {
 	if r := send(http.MethodOptions, "https://evil.example", map[string]string{"Access-Control-Request-Method": "POST"}); r.StatusCode != http.StatusUnauthorized {
 		t.Errorf("an unlisted origin's preflight: %d", r.StatusCode)
 	}
-	// An app that sets its own isn't doubled up
+	// An app that sets its own isn't doubled up, and doesn't inherit a stale Vary: Origin
 	appSetsItsOwn = true
-	if r := send(http.MethodGet, "https://app.example.com", auth); len(r.Header.Values("Access-Control-Allow-Origin")) != 1 {
-		t.Errorf("Access-Control-Allow-Origin = %v", r.Header.Values("Access-Control-Allow-Origin"))
+	if r := send(http.MethodGet, "https://app.example.com", auth); len(r.Header.Values("Access-Control-Allow-Origin")) != 1 || len(r.Header.Values("Vary")) != 0 {
+		t.Errorf("Access-Control-Allow-Origin = %v, Vary = %v", r.Header.Values("Access-Control-Allow-Origin"), r.Header.Values("Vary"))
 	}
 	// Errors from tunnl can be read too
 	tt.local.Close()

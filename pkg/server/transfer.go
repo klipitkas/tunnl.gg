@@ -2,7 +2,6 @@ package server
 
 import (
 	"log"
-	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -10,40 +9,56 @@ import (
 	"github.com/klipitkas/tunnl.gg/pkg/tunnel"
 )
 
-// transferMeter counts the bytes each tunnel owner sends through its tunnels
-// in the current UTC day, for Limits.DailyTransfer. Counts live in memory,
-// so a restart starts the day over.
-type transferMeter struct {
+const transferShards = 64
+
+type transferShard struct {
 	mu    sync.Mutex
 	day   int64 // days since the epoch, UTC
 	bytes map[string]int64
-	now   func() time.Time // for tests
+}
+
+// transferMeter counts the bytes each tunnel owner sends through its tunnels
+// in the current UTC day, for Limits.DailyTransfer. Counts live in memory,
+// so a restart starts the day over. Sharded to avoid cross-core mutex
+// contention on the HTTP request hot path.
+type transferMeter struct {
+	shards [transferShards]transferShard
+	now    func() time.Time // for tests
 }
 
 func newTransferMeter() *transferMeter {
-	return &transferMeter{bytes: map[string]int64{}, now: time.Now}
+	return &transferMeter{now: time.Now}
 }
 
-// today starts the counts over when the day changes. Call it with mu held.
-func (m *transferMeter) today() {
-	day := m.now().Unix() / 86400
-	if day != m.day {
-		m.day = day
-		clear(m.bytes)
+func (m *transferMeter) shard(key string) *transferShard {
+	return &m.shards[shardIndex(key, transferShards-1)]
+}
+
+func (m *transferMeter) currentDay() int64 {
+	return m.now().Unix() / 86400
+}
+
+// resetIfStale starts the shard's counts over when the day changes. Call with s.mu held.
+func (s *transferShard) resetIfStale(day int64) {
+	if s.day != day {
+		s.day = day
+		clear(s.bytes)
 	}
 }
 
 // over reports whether any of keys used up limit today; a zero limit never
 // is.
 func (m *transferMeter) over(keys []string, limit int64) bool {
-	if limit <= 0 {
+	if limit <= 0 || len(keys) == 0 {
 		return false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.today()
+	day := m.currentDay()
 	for _, k := range keys {
-		if m.bytes[k] >= limit {
+		s := m.shard(k)
+		s.mu.Lock()
+		over := s.day == day && s.bytes[k] >= limit
+		s.mu.Unlock()
+		if over {
 			return true
 		}
 	}
@@ -53,28 +68,41 @@ func (m *transferMeter) over(keys []string, limit int64) bool {
 // add counts n bytes for each of keys, and reports whether they took any to
 // limit. Without a limit nothing is counted.
 func (m *transferMeter) add(keys []string, n, limit int64) (reached bool) {
-	if n <= 0 || limit <= 0 {
+	if n <= 0 || limit <= 0 || len(keys) == 0 {
 		return false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.today()
+	day := m.currentDay()
 	for _, k := range keys {
-		before := m.bytes[k]
-		m.bytes[k] = before + n
-		reached = reached || before < limit && before+n >= limit
+		s := m.shard(k)
+		s.mu.Lock()
+		s.resetIfStale(day)
+		if s.bytes == nil {
+			s.bytes = make(map[string]int64)
+		}
+		before := s.bytes[k]
+		s.bytes[k] = before + n
+		if before < limit && before+n >= limit {
+			reached = true
+		}
+		s.mu.Unlock()
 	}
 	return reached
 }
 
 // used is the most any of keys sent today.
 func (m *transferMeter) used(keys []string) int64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.today()
+	if len(keys) == 0 {
+		return 0
+	}
+	day := m.currentDay()
 	var most int64
 	for _, k := range keys {
-		most = max(most, m.bytes[k])
+		s := m.shard(k)
+		s.mu.Lock()
+		if s.day == day {
+			most = max(most, s.bytes[k])
+		}
+		s.mu.Unlock()
 	}
 	return most
 }
@@ -84,24 +112,37 @@ func (m *transferMeter) used(keys []string) int64 {
 // with RestoreTransferCounts.
 func (s *Server) TransferCounts() (day time.Time, counts map[string]int64) {
 	m := s.transfer
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.today()
-	return time.Unix(m.day*86400, 0).UTC(), maps.Clone(m.bytes)
+	today := m.currentDay()
+	counts = make(map[string]int64)
+	for i := range m.shards {
+		sh := &m.shards[i]
+		sh.mu.Lock()
+		sh.resetIfStale(today)
+		for k, n := range sh.bytes {
+			counts[k] = n
+		}
+		sh.mu.Unlock()
+	}
+	return time.Unix(today*86400, 0).UTC(), counts
 }
 
 // RestoreTransferCounts adds counts saved by TransferCounts, if they're for
 // today, and reports whether they were.
 func (s *Server) RestoreTransferCounts(day time.Time, counts map[string]int64) bool {
 	m := s.transfer
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.today()
-	if day.Unix()/86400 != m.day || day.Unix()%86400 != 0 {
+	today := m.currentDay()
+	if day.Unix()/86400 != today || day.Unix()%86400 != 0 {
 		return false
 	}
 	for k, n := range counts {
-		m.bytes[k] += n
+		sh := m.shard(k)
+		sh.mu.Lock()
+		sh.resetIfStale(today)
+		if sh.bytes == nil {
+			sh.bytes = make(map[string]int64)
+		}
+		sh.bytes[k] += n
+		sh.mu.Unlock()
 	}
 	return true
 }

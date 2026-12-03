@@ -29,7 +29,7 @@ func TestTransferMeter(t *testing.T) {
 	if !m.over(a, 100) || m.over([]string{"b"}, 100) || !m.over(ab, 100) || m.over(a, 0) {
 		t.Error("over() is wrong after the limit")
 	}
-	if m.add([]string{"c"}, 10, 0); m.bytes["c"] != 0 {
+	if m.add([]string{"c"}, 10, 0); m.used([]string{"c"}) != 0 {
 		t.Error("counted without a limit")
 	}
 	if got := m.used(ab); got != 110 {

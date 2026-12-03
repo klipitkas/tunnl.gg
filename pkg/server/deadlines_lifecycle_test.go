@@ -93,7 +93,7 @@ func TestProxyDeadlinesWriterPassthrough(t *testing.T) {
 	if w.Unwrap() != out || !out.Flushed || out.Code != http.StatusCreated || out.Body.String() != "stream" || out.Header().Get("X-Test") != "kept" {
 		t.Fatal("writer methods or flush no longer reach the original writer")
 	}
-	if len(out.writes) != 2 || out.writes[0].IsZero() || out.writes[1].IsZero() {
+	if len(out.writes) != 3 || out.writes[0].IsZero() || out.writes[1].IsZero() || out.writes[2].IsZero() {
 		t.Fatalf("response progress did not extend write deadlines: %v", out.writes)
 	}
 }

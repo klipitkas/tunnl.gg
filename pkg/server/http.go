@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -135,13 +137,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	// For the answers tunnl gives itself below, so the page can read them
-	setCORS(w.Header(), corsAllow, corsCredentials)
-
 	// After rate limiting, which slows down password guessing
 	if opts.Auth != nil {
 		if !tun.PasswordTriesLeft(visitor) {
 			s.logTunnlEvent(tun, r, client, http.StatusTooManyRequests, answerPasswordTries, "too many wrong passwords (tunnl limit)")
+			setCORS(w.Header(), corsAllow, corsCredentials)
 			w.Header().Set("Retry-After", "10")
 			localError(w, "Too Many Requests", http.StatusTooManyRequests)
 			return
@@ -152,6 +152,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				tun.PasswordFailed(visitor)
 			}
 			s.logTunnlEvent(tun, r, client, http.StatusUnauthorized, answerPassword, "no or wrong password")
+			setCORS(w.Header(), corsAllow, corsCredentials)
 			w.Header().Set("WWW-Authenticate", `Basic realm="`+sub+"."+s.domain+`", charset="UTF-8"`)
 			localError(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -165,6 +166,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Header.Get("tunnl-skip-browser-warning") == "" &&
 		!hasWarningCookie(r, sub, tun.Stable) {
 		s.logTunnlEvent(tun, r, client, pageRedirectStatus(r), answerWarningPage, "browser sent to the warning page")
+		setCORS(w.Header(), corsAllow, corsCredentials)
 		s.redirectToWarningPage(w, r, sub, tun.Stable)
 		return
 	}
@@ -173,12 +175,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Upgraded connections are long-lived, so cap how many are open at once
 		if !s.wsPerVisitor.acquire(visitor) {
 			s.logTunnlEvent(tun, r, client, http.StatusTooManyRequests, answerVisitorWebSockets, "too many open WebSockets from this visitor (tunnl limit)")
+			setCORS(w.Header(), corsAllow, corsCredentials)
 			localError(w, "Too Many WebSocket Connections", http.StatusTooManyRequests)
 			return
 		}
 		defer s.wsPerVisitor.release(visitor)
 		if !s.wsPerTunnel.acquire(sub) {
 			s.logTunnlEvent(tun, r, client, http.StatusTooManyRequests, answerTunnelWebSockets, "too many open WebSockets on this tunnel (tunnl limit)")
+			setCORS(w.Header(), corsAllow, corsCredentials)
 			localError(w, "Too Many WebSocket Connections", http.StatusTooManyRequests)
 			return
 		}
@@ -193,6 +197,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// app never responds, so cap how many are in flight
 	if !s.reqPerVisitor.acquire(visitor) {
 		s.logTunnlEvent(tun, r, client, http.StatusTooManyRequests, answerVisitorRequests, "too many open requests from this visitor (tunnl limit)")
+		setCORS(w.Header(), corsAllow, corsCredentials)
 		w.Header().Set("Retry-After", "1")
 		localError(w, "Too Many Requests", http.StatusTooManyRequests)
 		return
@@ -200,6 +205,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.reqPerVisitor.release(visitor)
 	if !s.reqPerTunnel.acquire(sub) {
 		s.logTunnlEvent(tun, r, client, http.StatusServiceUnavailable, answerTunnelRequests, "too many open requests on this tunnel (tunnl limit)")
+		setCORS(w.Header(), corsAllow, corsCredentials)
 		w.Header().Set("Retry-After", "1")
 		localError(w, "Service Unavailable", http.StatusServiceUnavailable)
 		return
@@ -236,15 +242,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer dw.stop()
 	state.writer.ResponseWriter = dw
 	sw := &state.writer
-
-	// The tunneled app decides its own response headers; CORS ones are added
-	// back if it sets none
-	for name := range securityHeaders {
-		w.Header().Del(name)
-	}
-	for _, name := range corsHeaders {
-		w.Header().Del(name)
-	}
 
 	proxy := &httputil.ReverseProxy{
 		BufferPool: &responseBuffers,
@@ -521,30 +518,9 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, tun *tu
 	opened.Note = "open"
 	logEntry(tun, opened)
 
-	// Copy data bidirectionally with limits
-	var backendBytes, clientBytes int64
-	clientDone := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(clientDone)
-		backendBytes, _ = copyWithLimits(backendConn, clientConn, config.MaxWebSocketTransfer, config.WebSocketIdleTimeout)
-	}()
-	go func() {
-		defer close(done)
-		clientBytes, _ = copyWithLimits(clientConn, backendConn, config.MaxWebSocketTransfer, config.WebSocketIdleTimeout)
-	}()
-	// Once either side is done, close both to stop the other copy: an app
-	// that ignores the visitor leaving would otherwise hold the WebSocket's
-	// slots until the idle timeout. Wait for both copies so the byte count is
-	// complete before logging.
-	select {
-	case <-done:
-	case <-clientDone:
-	}
-	hijacked.Close()
-	backendConn.Close()
-	<-done
-	<-clientDone
+	// Copy data bidirectionally with limits and a shared idle timeout so
+	// active one-way streams stay alive while data flows in either direction.
+	backendBytes, clientBytes := relayWebSocket(clientConn, backendConn, config.MaxWebSocketTransfer, config.WebSocketIdleTimeout)
 
 	tun.CountRequest(http.StatusSwitchingProtocols, backendBytes, clientBytes, time.Since(wsEntry.Time))
 	s.countTransfer(tun, backendBytes, clientBytes)
@@ -577,6 +553,96 @@ type bufferedConn struct {
 
 func (c *bufferedConn) Read(p []byte) (int, error) {
 	return c.r.Read(p)
+}
+
+// relayWebSocket copies data bidirectionally between clientConn and backendConn
+// with a per-direction byte limit and a shared bidirectional idle timeout.
+// Activity in either direction keeps the connection alive; once either side
+// ends or the idle timeout expires, both connections are closed so the other
+// copy exits promptly.
+func relayWebSocket(clientConn, backendConn net.Conn, maxBytes int64, idleTimeout time.Duration) (toBackend, toClient int64) {
+	// Clear any deadlines inherited from the HTTP server before hijack;
+	// the shared watchdog below enforces the WebSocket idle timeout.
+	_ = clientConn.SetDeadline(time.Time{})
+	_ = backendConn.SetDeadline(time.Time{})
+
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = clientConn.Close()
+			_ = backendConn.Close()
+		})
+	}
+
+	watchdog := time.AfterFunc(idleTimeout, closeBoth)
+	defer watchdog.Stop()
+
+	// Coalesce watchdog resets so high-throughput streams don't contend on the
+	// timer heap on every chunk while still honoring short test timeouts.
+	resetInterval := min(time.Second, idleTimeout/4)
+	var lastReset atomic.Int64
+	lastReset.Store(time.Now().UnixNano())
+	touch := func() {
+		now := time.Now().UnixNano()
+		prev := lastReset.Load()
+		if now-prev >= int64(resetInterval) && lastReset.CompareAndSwap(prev, now) {
+			watchdog.Reset(idleTimeout)
+		}
+	}
+
+	clientDone := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		toBackend, _ = copyWithActivity(backendConn, clientConn, maxBytes, touch)
+	}()
+	go func() {
+		defer close(done)
+		toClient, _ = copyWithActivity(clientConn, backendConn, maxBytes, touch)
+	}()
+
+	select {
+	case <-done:
+	case <-clientDone:
+	}
+	closeBoth()
+	<-done
+	<-clientDone
+	return toBackend, toClient
+}
+
+// copyWithActivity copies from src to dst up to maxBytes, calling onActivity
+// whenever bytes are transferred.
+func copyWithActivity(dst, src net.Conn, maxBytes int64, onActivity func()) (int64, error) {
+	buf := responseBuffers.Get()
+	defer responseBuffers.Put(buf)
+	var written int64
+	for {
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			if int64(n) > maxBytes-written {
+				return written, fmt.Errorf("transfer limit exceeded")
+			}
+			onActivity()
+			nw, writeErr := dst.Write(buf[:n])
+			written += int64(nw)
+			if nw > 0 {
+				onActivity()
+			}
+			if writeErr != nil {
+				return written, writeErr
+			}
+			if nw != n {
+				return written, io.ErrShortWrite
+			}
+		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				return written, nil
+			}
+			return written, readErr
+		}
+	}
 }
 
 // copyWithLimits copies from src to dst with a byte transfer limit and idle timeout.
@@ -635,9 +701,6 @@ var proxiedDefaultHeaders = map[string]string{
 	"X-Content-Type-Options": "nosniff",
 	"Referrer-Policy":        "strict-origin-when-cross-origin",
 }
-
-// corsHeaders are the headers setCORS sets.
-var corsHeaders = []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Credentials"}
 
 // setCORS lets the page on an allowed origin read the response, unless the
 // app answered with its own CORS headers.

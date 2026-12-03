@@ -38,6 +38,10 @@ func newProxyDeadlines(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		cancel:         cancel,
 	}
 
+	// Replace the server-wide WriteTimeout before waiting for the backend's
+	// response headers, so HTTP/2 streams with slow TTFB aren't cut off early.
+	_ = d.rc.SetWriteDeadline(time.Now().Add(idleTimeout))
+
 	r = r.WithContext(ctx)
 	if r.Body == nil || r.Body == http.NoBody {
 		// The server cancels the request when a read deadline expires while it

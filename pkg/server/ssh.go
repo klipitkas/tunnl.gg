@@ -69,12 +69,20 @@ func (s *Server) HandleSSHConnection(conn net.Conn) {
 	acct := connAccount(sshConn)
 	if acct == nil {
 		if msg := s.stableRefusal(sshConn); msg != "" {
+			go ssh.DiscardRequests(reqs)
+			// Count refused stable@ reconnects against the IP's connection
+			// rate so looping clients are rate-limited and auto-blocked before
+			// the SSH handshake, rather than burning key-exchange CPU forever.
+			if !s.abuseTracker.CheckConnectionRate(clientIP) {
+				log.Printf("Connection rejected from %s: %v (stable gate)", clientIP, errConnectionRate)
+				s.sendErrorAndClose(sshConn, chans, errConnectionRate.Error())
+				return
+			}
 			fp := "unknown key"
 			if key, _ := sshConn.Permissions.ExtraData[stableKey{}].(ssh.PublicKey); key != nil {
 				fp = ssh.FingerprintSHA256(key)
 			}
 			s.refusals.refused(clientIP, fp, time.Now())
-			go ssh.DiscardRequests(reqs)
 			s.sendAndClose(sshConn, chans, msg, 1)
 			return
 		}

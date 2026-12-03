@@ -2,9 +2,11 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +38,7 @@ func BenchmarkRequestAllocations(b *testing.B) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			s := &Server{domain: config.DefaultDomain, tunnels: make(map[string]*tunnel.Tunnel),
+				transfer:      newTransferMeter(),
 				reqPerVisitor: newConnLimiter(config.MaxInFlightPerVisitor),
 				reqPerTunnel:  newConnLimiter(config.MaxInFlightPerTunnel)}
 			if tc.forwarded {
@@ -128,4 +131,54 @@ func (t allocationBackend) RoundTrip(r *http.Request) (*http.Response, error) {
 		status = http.StatusBadRequest
 	}
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(t.payload)), ContentLength: int64(len(t.payload)), Request: r}, nil
+}
+
+// BenchmarkParallelRequests measures multi-core throughput and mutex contention
+// across many concurrent tunnels. Run with -benchtime=100000x so every request
+// stays within the per-tunnel burst budget and returns 200 OK.
+func BenchmarkParallelRequests(b *testing.B) {
+	const numTunnels = 512
+	s := &Server{
+		domain:        config.DefaultDomain,
+		tunnels:       make(map[string]*tunnel.Tunnel, numTunnels),
+		transfer:      newTransferMeter(),
+		reqPerVisitor: newConnLimiter(1_000_000),
+		reqPerTunnel:  newConnLimiter(1_000_000),
+	}
+	payload := make([]byte, 1024)
+	subs := make([]string, numTunnels)
+	for i := range numTunnels {
+		sub := fmt.Sprintf("bench-tunnel-%03d", i)
+		subs[i] = sub
+		tun := tunnel.New(sub, nil, "", 80, fmt.Sprintf("198.51.100.%d", (i%250)+1))
+		tun.Limits.BrowserWarning = false
+		tun.Limits.DailyTransfer = config.FreeDailyTransfer
+		tun.TransferKeys = []string{fmt.Sprintf("198.51.100.%d", (i%250)+1)}
+		tun.AwaitOptions()
+		tun.SetOptions(tunnel.Options{})
+		tun.Transport().RegisterProtocol("http", allocationBackend{payload: payload})
+		s.tunnels[sub] = tun
+	}
+	b.Cleanup(func() {
+		for _, tun := range s.tunnels {
+			tun.Close()
+		}
+	})
+
+	var seq atomic.Uint64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			n := seq.Add(1)
+			sub := subs[n%numTunnels]
+			r := httptest.NewRequest(http.MethodGet, "https://"+sub+"."+config.DefaultDomain+"/path?q=1", nil)
+			r.RemoteAddr = fmt.Sprintf("203.0.113.%d:1234", (n%250)+1)
+			w := &allocationRecorder{ResponseRecorder: httptest.NewRecorder()}
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				b.Fatalf("status %d, want 200", w.Code)
+			}
+		}
+	})
 }
