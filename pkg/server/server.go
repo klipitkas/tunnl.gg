@@ -398,6 +398,31 @@ func (s *Server) CloseSubdomain(sub string) bool {
 	return held
 }
 
+// CloseSubdomainWithNotice is CloseSubdomain, first telling the client why
+// the way the time limit does: reason, with the session's request count, and
+// note, if any, on the line after. A hosted deployment uses it to close a
+// tunnel for a limit of its own, e.g. a daily budget. It reports whether
+// there was a connection.
+func (s *Server) CloseSubdomainWithNotice(sub, reason, note string) bool {
+	s.mu.RLock()
+	owner, held := s.owners[sub]
+	tun := s.tunnels[sub]
+	s.mu.RUnlock()
+	if !held {
+		return false
+	}
+	if tun != nil {
+		if logger := tun.Logger(); logger != nil {
+			noticeEnd(logger, reason, note)
+			// Flush before the connection closes, but don't wait on a client
+			// that stopped reading
+			logger.CloseWithin(logFlushTimeout)
+		}
+	}
+	_ = owner.conn.Close() // its cleanup releases sub
+	return true
+}
+
 // BanIP refuses SSH connections from ip until the given time and closes its
 // open ones, for abuse. IPv6 addresses are banned by /64, like the per-IP
 // limits. A ban only ever gets longer; UnbanIP lifts it.

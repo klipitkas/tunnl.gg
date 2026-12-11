@@ -99,3 +99,25 @@ func TestReserveSubdomain_SkipsDeniedSubdomains(t *testing.T) {
 		t.Errorf("ReserveSubdomain() = %q, a denied name", sub)
 	}
 }
+
+func TestE2E_CloseSubdomainWithNotice(t *testing.T) {
+	srv, addr := startSSHServer(t)
+	tun := openTunnel(t, srv, addr, stableClient(newTestKey(t)), echoBackend("app"))
+	other := openTunnel(t, srv, addr, stableClient(newTestKey(t)), echoBackend("other"))
+
+	if !srv.CloseSubdomainWithNotice(tun.sub, "Tunnel closed: used today's 12h", "Pro has no daily limit: https://example.com/pricing") {
+		t.Fatal("CloseSubdomainWithNotice found no connection")
+	}
+	waitFor(t, "the tunnel to close", func() bool { return srv.GetTunnel(tun.sub) == nil })
+	waitFor(t, "the notices", func() bool {
+		out := tun.output.String()
+		return strings.Contains(out, "Tunnel closed: used today's 12h. 0 requests.") &&
+			strings.Contains(out, "Pro has no daily limit: https://example.com/pricing")
+	})
+	if srv.GetTunnel(other.sub) == nil {
+		t.Error("another tunnel was closed too")
+	}
+	if srv.CloseSubdomainWithNotice(tun.sub, "again", "") {
+		t.Error("CloseSubdomainWithNotice found a connection on a free subdomain")
+	}
+}
