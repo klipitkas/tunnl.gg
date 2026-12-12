@@ -109,12 +109,17 @@ func (s *Server) HandleSSHConnection(conn net.Conn) {
 		s.addConn(s.accountConns, acct.ID, sshConn)
 		defer s.removeConn(s.accountConns, acct.ID, sshConn)
 	}
+	offerClient := "ip:" + clientIP
 	if perms := sshConn.Permissions; perms != nil && perms.Extensions[permKeyFingerprint] != "" {
 		fp := perms.Extensions[permKeyFingerprint]
+		offerClient = "key:" + fp
 		s.addConn(s.keyConns, fp, sshConn)
 		defer s.removeConn(s.keyConns, fp, sshConn)
 	}
 
+	if accountID != "" {
+		offerClient = "account:" + accountID
+	}
 	s.IncrementConnections()
 
 	// The subdomain is picked when the client asks for its forward, whose
@@ -242,6 +247,11 @@ func (s *Server) HandleSSHConnection(conn net.Conn) {
 		reconnectHint = "Reconnect to keep using the same URL."
 	}
 
+	warningNote, idleNote := limits.UpgradeNote, limits.UpgradeNote
+	if s.offers != nil && limits.UpgradeNote != "" {
+		warningNote, idleNote = "", reconnectHint
+	}
+
 	// Expiry checker: warns before the lifetime limit and closes the tunnel
 	// once it expires
 	go func() {
@@ -258,11 +268,11 @@ func (s *Server) HandleSSHConnection(conn net.Conn) {
 					warned = true
 					if logger := tun.Logger(); logger != nil {
 						logger.Notice(strings.TrimSpace(fmt.Sprintf("This tunnel closes in %s (%s limit). %s %s",
-							formatDuration(remaining.Round(time.Minute)), formatDuration(limits.MaxLifetime), reconnectHint, limits.UpgradeNote)))
+							formatDuration(remaining.Round(time.Minute)), formatDuration(limits.MaxLifetime), reconnectHint, warningNote)))
 					}
 				}
 				if tun.IsExpired() {
-					reason, note := "Tunnel closed after "+formatDuration(limits.InactivityTimeout)+" without traffic", limits.UpgradeNote
+					reason, note := "Tunnel closed after "+formatDuration(limits.InactivityTimeout)+" without traffic", idleNote
 					if hasLifetime && remaining <= 0 {
 						reason, note = "Tunnel closed: reached the "+formatDuration(limits.MaxLifetime)+" limit", s.lifetimeNote(sshConn, acct, limits)
 					}
@@ -335,10 +345,11 @@ func (s *Server) HandleSSHConnection(conn net.Conn) {
 		fmt.Fprint(channel, sessionJSON(url, sub, stable, strings.Trim(nameNote, " ()"), limits, s.transfer.used(tun.TransferKeys), shown))
 		logger = tunnel.NewJSONRequestLogger(channel, config.LogBufferSize)
 	} else {
-		bannerLimits := limits
+		signup := limits.SignupNote
 		if acct == nil {
-			bannerLimits.SignupNote = s.keySignupNote(sshConn, limits.SignupNote)
+			signup = s.keySignupNote(sshConn, signup)
 		}
+		bannerLimits := s.offers.banner(limits, stable, nameNote, signup, offerClient)
 		fmt.Fprint(channel, sessionBanner(url, s.domain, urlNote(stable, acct, sub)+nameNote, bannerLimits, s.transfer.used(tun.TransferKeys), shown))
 		logger = tunnel.NewRequestLogger(channel, config.LogBufferSize)
 	}
