@@ -404,7 +404,7 @@ func TestRedirectToWarningPage(t *testing.T) {
 	r.Host = "happy-tiger-abcdef01.tunnl.gg"
 	w := httptest.NewRecorder()
 
-	s.redirectToWarningPage(w, r, sub, false)
+	s.redirectToWarningPage(w, r, sub, false, "192.0.2.1")
 
 	if w.Code != http.StatusTemporaryRedirect {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusTemporaryRedirect)
@@ -425,7 +425,7 @@ func TestRedirectToWarningPage(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
-	s.redirectToWarningPage(w, r, sub, true)
+	s.redirectToWarningPage(w, r, sub, true, "192.0.2.1")
 	if loc := w.Header().Get("Location"); !strings.HasSuffix(loc, "&stable=1") {
 		t.Errorf("Location for a stable subdomain = %q, want it to end with &stable=1", loc)
 	}
@@ -434,7 +434,7 @@ func TestRedirectToWarningPage(t *testing.T) {
 	r = httptest.NewRequest(http.MethodPost, "https://happy-tiger-abcdef01.tunnl.gg/auth/callback", strings.NewReader("code=c&state=s"))
 	r.Host = "happy-tiger-abcdef01.tunnl.gg"
 	w = httptest.NewRecorder()
-	s.redirectToWarningPage(w, r, sub, false)
+	s.redirectToWarningPage(w, r, sub, false, "192.0.2.1")
 	if w.Code != http.StatusSeeOther {
 		t.Errorf("status for a POST = %d, want %d", w.Code, http.StatusSeeOther)
 	}

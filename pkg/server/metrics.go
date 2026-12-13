@@ -125,12 +125,13 @@ const (
 	answerVisitorRequests          // the visitor's open requests
 	answerTunnelRequests           // the tunnel's open requests
 	answerDailyTransfer            // the tunnel owner's daily transfer
+	answerWarningContinue          // a visitor sent on from the warning page to the tunnel
 	numAnswers
 )
 
 var answerNames = [numAnswers]string{"too_large", "bad_host", "no_tunnel", "no_options", "allowlist", "rate_limited",
 	"cors_preflight", "password_tries", "password", "warning_page", "visitor_websockets", "tunnel_websockets",
-	"visitor_requests", "tunnel_requests", "daily_transfer"}
+	"visitor_requests", "tunnel_requests", "daily_transfer", "warning_continue"}
 
 func (m *relayMetrics) answer(why int) {
 	m.answered[why].Add(1)

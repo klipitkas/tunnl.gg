@@ -161,13 +161,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("Authorization")
 	}
 
+	if tun.Limits.BrowserWarning && r.URL.Path == warningContinuePath {
+		s.logTunnlEvent(tun, r, client, http.StatusSeeOther, answerWarningContinue, "visitor continued from the warning page")
+		s.continueFromWarning(w, r, sub, tun.Stable, visitor)
+		return
+	}
+
 	// Show interstitial warning for browser requests
 	if tun.Limits.BrowserWarning && isBrowserRequest(r) &&
 		r.Header.Get("tunnl-skip-browser-warning") == "" &&
 		!hasWarningCookie(r, sub, tun.Stable) {
 		s.logTunnlEvent(tun, r, client, pageRedirectStatus(r), answerWarningPage, "browser sent to the warning page")
 		setCORS(w.Header(), corsAllow, corsCredentials)
-		s.redirectToWarningPage(w, r, sub, tun.Stable)
+		s.redirectToWarningPage(w, r, sub, tun.Stable, visitor)
 		return
 	}
 
@@ -753,14 +759,16 @@ func hasWarningCookie(r *http.Request, sub string, stable bool) bool {
 	return stable && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(config.WarningCookieStable)) == 1
 }
 
-func (s *Server) redirectToWarningPage(w http.ResponseWriter, r *http.Request, sub string, stable bool) {
+// visitor is who the continue token is for (see warning.go).
+func (s *Server) redirectToWarningPage(w http.ResponseWriter, r *http.Request, sub string, stable bool, visitor string) {
 	setSecurityHeaders(w)
 	originalURL := "https://" + r.Host + r.URL.RequestURI()
 	fullSubdomain := sub + "." + s.domain
-	warningURL := fmt.Sprintf("https://%s/#/warning?redirect=%s&subdomain=%s",
+	warningURL := fmt.Sprintf("https://%s/#/warning?redirect=%s&subdomain=%s&t=%s",
 		s.domain,
 		url.QueryEscape(originalURL),
-		url.QueryEscape(fullSubdomain))
+		url.QueryEscape(fullSubdomain),
+		url.QueryEscape(warningToken(sub, stable, visitor, time.Now())))
 	if stable {
 		// The warning page then remembers it for a week instead of a day
 		warningURL += "&stable=1"
