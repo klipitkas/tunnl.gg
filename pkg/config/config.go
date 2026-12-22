@@ -130,6 +130,13 @@ type Limits struct {
 	TransferNote      string        // added to the notice when a client reaches DailyTransfer, e.g. how to raise it
 	SignupNote        string        // for clients without an account: what one adds and where to get it, shown in the banner and with a tunnel's first failed request; empty shows nothing
 	LimitNote         string        // shown instead of UpgradeNote when a tunnel is closed for reaching MaxLifetime, e.g. how to lift it; empty shows UpgradeNote
+
+	// FullSpeedBytes of each response go at full speed and the rest of it at
+	// SlowBytesPerSecond, so pages and API calls aren't touched and large
+	// downloads are slow. Either at 0 means every response goes at full speed.
+	FullSpeedBytes     int64
+	SlowBytesPerSecond int64
+	SpeedNote          string // added to the notice when a response is first slowed, e.g. how to lift it
 }
 
 // Options clients can set in the ssh command; see tunnel.ParseOptions.

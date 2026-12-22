@@ -41,6 +41,7 @@ type Tunnel struct {
 	releaseOnce    sync.Once
 	closed         bool
 	failureNoted   atomic.Bool // see FirstFailure
+	slowNoted      atomic.Bool // see FirstSlowed
 
 	// For failing fast once the client stops answering; see acquireOpen
 	lastOpenProgress  atomic.Int64  // when a channel open was last sent or answered, in Unix nanoseconds
@@ -182,6 +183,12 @@ func (t *Tunnel) SetLogger(l *RequestLogger) {
 // for a hint shown once per tunnel: true the first time it's called only.
 func (t *Tunnel) FirstFailure() bool {
 	return t.failureNoted.CompareAndSwap(false, true)
+}
+
+// FirstSlowed reports whether this is the tunnel's first slowed response, for
+// a notice shown once per tunnel: true the first time it's called only.
+func (t *Tunnel) FirstSlowed() bool {
+	return t.slowNoted.CompareAndSwap(false, true)
 }
 
 // Logger returns the request logger, or nil if none is set

@@ -232,6 +232,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outHeader, respHeader http.Header
 		proxyErr              error
 		body                  limitedReadCloser
+		paced                 pacedBody
 		writer                statusCaptureWriter
 	}
 	if insp != nil && r.Body != nil && r.Body != http.NoBody {
@@ -286,6 +287,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				limit: config.MaxResponseBodySize,
 			}
 			resp.Body = &state.body
+			if l := tun.Limits; slowsResponses(l) && (resp.ContentLength < 0 || resp.ContentLength > l.FullSpeedBytes) {
+				state.paced = pacedBody{
+					ReadCloser: resp.Body,
+					ctx:        resp.Request.Context(),
+					after:      l.FullSpeedBytes,
+					rate:       l.SlowBytesPerSecond,
+					onSlow:     func() { s.noteSlowed(tun) },
+				}
+				resp.Body = &state.paced
+			}
 			if insp != nil {
 				state.respHeader = resp.Header.Clone()
 				state.respBody = tunnel.NewCapture(resp.Body)
@@ -314,6 +325,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p != nil {
 			detail = describeCutOff(&state.body)
 		}
+		var note string
+		if state.paced.slowed {
+			note = slowedNote(tun.Limits)
+		}
 		logEntry(tun, tunnel.Entry{
 			Time:    requestStart,
 			Method:  r.Method,
@@ -322,6 +337,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Bytes:   sw.bytes,
 			Latency: time.Since(requestStart),
 			Visitor: visitorIP,
+			Note:    note,
 			Detail:  detail,
 		})
 		status := sw.status

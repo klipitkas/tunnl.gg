@@ -38,8 +38,9 @@ type relayMetrics struct {
 	// Requests tunnl answered itself, and proxied requests
 	answered      [numAnswers]atomic.Uint64
 	results       [numResults]atomic.Uint64
-	requestTime   histogram // until the response was sent, or failed
-	headersTime   histogram // until the app's response headers arrived
+	slowed        atomic.Uint64 // responses slowed for Limits.FullSpeedBytes
+	requestTime   histogram     // until the response was sent, or failed
+	headersTime   histogram     // until the app's response headers arrived
 	requestBytes  histogram
 	responseBytes histogram
 
@@ -542,6 +543,7 @@ func (s *Server) writeMetrics(w io.Writer) {
 	for i, name := range resultNames {
 		p.value("tunnl_proxied_requests_total", "result="+label(name), m.results[i].Load())
 	}
+	p.single("tunnl_slowed_responses_total", "counter", "Proxied responses slowed past the tunnel's full-speed size.", m.slowed.Load())
 	p.histogram("tunnl_proxied_request_duration_seconds", "Proxied requests from arrival until the response was sent or failed.", &m.requestTime, latencyBuckets, 1e9)
 	p.histogram("tunnl_proxied_response_headers_seconds", "Proxied requests from arrival until the app's response headers arrived.", &m.headersTime, latencyBuckets, 1e9)
 	p.histogram("tunnl_proxied_request_body_bytes", "Request body bytes sent to the app.", &m.requestBytes, sizeBuckets, 1)

@@ -532,6 +532,10 @@ func sessionBanner(url, domain, urlNote string, limits config.Limits, used int64
 		banner += label("Transfer") + formatLimit(limits.DailyTransfer) + " a day" +
 			bannerGray + ", " + tunnel.FormatBytes(used) + " used today (resets at 00:00 UTC)" + bannerReset + "\r\n"
 	}
+	if slowsResponses(limits) {
+		banner += label("Speed") + formatSpeed(limits.SlowBytesPerSecond) +
+			bannerGray + " after the first " + formatSize(limits.FullSpeedBytes) + " of each response" + bannerReset + "\r\n"
+	}
 	if limits.UpgradeNote != "" {
 		banner += label("") + bannerGray + limits.UpgradeNote + bannerReset + "\r\n"
 	}
@@ -645,9 +649,11 @@ func sessionJSON(url, sub string, stable bool, warning string, limits config.Lim
 		Subdomain          string   `json:"subdomain"`
 		Stable             bool     `json:"stable"` // the same URL on every reconnect
 		IdleTimeoutSeconds int64    `json:"idle_timeout_seconds"`
-		MaxLifetimeSeconds int64    `json:"max_lifetime_seconds"` // 0: no limit
-		DailyTransferBytes int64    `json:"daily_transfer_bytes"` // 0: no limit; resets at 00:00 UTC
-		TransferUsedBytes  int64    `json:"transfer_used_bytes"`  // sent today
+		MaxLifetimeSeconds int64    `json:"max_lifetime_seconds"`            // 0: no limit
+		DailyTransferBytes int64    `json:"daily_transfer_bytes"`            // 0: no limit; resets at 00:00 UTC
+		TransferUsedBytes  int64    `json:"transfer_used_bytes"`             // sent today
+		FullSpeedBytes     int64    `json:"full_speed_bytes,omitempty"`      // of each response; the rest goes at slow_bytes_per_second
+		SlowBytesPerSecond int64    `json:"slow_bytes_per_second,omitempty"` // absent: every response goes at full speed
 		Options            []string `json:"options,omitempty"`
 		Warning            string   `json:"warning,omitempty"`
 		Upgrade            string   `json:"upgrade,omitempty"`
@@ -660,6 +666,8 @@ func sessionJSON(url, sub string, stable bool, warning string, limits config.Lim
 		MaxLifetimeSeconds: int64(limits.MaxLifetime / time.Second),
 		DailyTransferBytes: limits.DailyTransfer,
 		TransferUsedBytes:  used,
+		FullSpeedBytes:     speedLimit(limits).FullSpeedBytes,
+		SlowBytesPerSecond: speedLimit(limits).SlowBytesPerSecond,
 		Options:            opts.Names(),
 		Warning:            warning,
 		Upgrade:            limits.UpgradeNote,
