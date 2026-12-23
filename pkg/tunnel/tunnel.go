@@ -13,6 +13,7 @@ import (
 
 // Tunnel represents an active SSH tunnel
 type Tunnel struct {
+	Bandwidth      BandwidthSink // optional, immutable after registration
 	Subdomain      string
 	opener         ChannelOpener // SSH connection to the tunnel client
 	CreatedAt      time.Time

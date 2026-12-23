@@ -241,7 +241,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var in *countingReader
 	if r.Body != nil && r.Body != http.NoBody {
-		in = &countingReader{ReadCloser: r.Body}
+		in = &countingReader{ReadCloser: r.Body, sink: tun.Bandwidth}
 		r.Body = in
 	}
 	ctx := tunnel.WithOrigin(r.Context(), originAddr(client.Addr, visitorIP, r.RemoteAddr))
@@ -280,6 +280,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Enforce response body size limit
 			if resp.ContentLength > config.MaxResponseBodySize {
 				return fmt.Errorf("%w: %d bytes (max %d)", errResponseTooLarge, resp.ContentLength, config.MaxResponseBodySize)
+			}
+			if tun.Bandwidth != nil {
+				sw.sink = tun.Bandwidth
+				sw.class = responseClass(resp.Header.Get("Content-Type"))
+				sw.sink(sw.class, 0, 0, resp.StatusCode, r.Header.Get("Range") != "")
 			}
 			// Wrap body with size limiter for chunked/unknown-length responses
 			state.body = limitedReadCloser{
@@ -542,7 +547,13 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, tun *tu
 
 	// Copy data bidirectionally with limits and a shared idle timeout so
 	// active one-way streams stay alive while data flows in either direction.
-	backendBytes, clientBytes := relayWebSocket(clientConn, backendConn, config.MaxWebSocketTransfer, config.WebSocketIdleTimeout)
+	var visitor net.Conn = clientConn
+	if sink := tun.Bandwidth; sink != nil {
+		sink("websocket", 0, 0, http.StatusSwitchingProtocols, false)
+		visitor = bandwidthConn{Conn: visitor, sink: sink}
+		backendConn = bandwidthConn{Conn: backendConn, sink: sink, toApp: true}
+	}
+	backendBytes, clientBytes := relayWebSocket(visitor, backendConn, config.MaxWebSocketTransfer, config.WebSocketIdleTimeout)
 
 	tun.CountRequest(http.StatusSwitchingProtocols, backendBytes, clientBytes, time.Since(wsEntry.Time))
 	s.countTransfer(tun, backendBytes, clientBytes)
@@ -949,6 +960,8 @@ func (l *limitedReadCloser) Close() error {
 // statusCaptureWriter wraps http.ResponseWriter to capture the status code
 // and the number of body bytes written.
 type statusCaptureWriter struct {
+	sink  tunnel.BandwidthSink
+	class string
 	http.ResponseWriter
 	status      int
 	bytes       int64
@@ -971,6 +984,9 @@ func (w *statusCaptureWriter) Write(b []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
+	if n > 0 && w.sink != nil {
+		w.sink(w.class, 0, int64(n), 0, false)
+	}
 	return n, err
 }
 
@@ -995,6 +1011,7 @@ func (s *Server) HTTPRedirectHandler() http.Handler {
 
 // countingReader counts what's read from a request body.
 type countingReader struct {
+	sink tunnel.BandwidthSink
 	io.ReadCloser
 	n int64
 }
@@ -1002,5 +1019,8 @@ type countingReader struct {
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.ReadCloser.Read(p)
 	c.n += int64(n)
+	if n > 0 && c.sink != nil {
+		c.sink("upload", int64(n), 0, 0, false)
+	}
 	return n, err
 }

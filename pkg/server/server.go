@@ -34,6 +34,7 @@ type subdomainOwner struct {
 
 // Server manages SSH tunnels and HTTP proxying
 type Server struct {
+	bandwidth       func(string, string) tunnel.BandwidthSink
 	tunnels         map[string]*tunnel.Tunnel
 	owners          map[string]subdomainOwner // every reserved or registered subdomain
 	denied          map[string]bool           // see SetDeniedSubdomains
@@ -322,6 +323,9 @@ func (s *Server) RegisterTunnel(sub string, conn sshConnection, bindAddr string,
 	t.AccountID = accountID
 	t.Stable = owner.owner != ""
 	t.TransferKeys = transferKeys(accountID, owner.owner, clientIP)
+	if s.bandwidth != nil {
+		t.Bandwidth = s.bandwidth(sub, t.TransferKeys[0])
+	}
 	if limits.Inspect {
 		t.EnableInspector()
 	}
