@@ -972,6 +972,12 @@ func (w *statusCaptureWriter) WriteHeader(code int) {
 	if w.wroteHeader {
 		return
 	}
+	// Informational responses such as 103 Early Hints come before the final
+	// one: pass them on without taking them for it. 101 is final.
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
 	w.status = code
 	w.wroteHeader = true
 	w.ResponseWriter.WriteHeader(code)
