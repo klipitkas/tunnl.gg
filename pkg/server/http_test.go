@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"testing"
@@ -395,6 +397,45 @@ func TestStatusCaptureWriter(t *testing.T) {
 			t.Errorf("status = %d, want %d (first call should win)", sw.status, http.StatusCreated)
 		}
 	})
+}
+
+// An informational response such as 103 Early Hints comes before the final
+// one, which must still reach the visitor and be the status that is logged.
+func TestStatusCaptureWriterInformationalResponse(t *testing.T) {
+	var sw statusCaptureWriter
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw = statusCaptureWriter{ResponseWriter: w}
+		w.Header().Set("Link", "</style.css>; rel=preload; as=style")
+		sw.WriteHeader(http.StatusEarlyHints)
+		sw.WriteHeader(http.StatusNotFound)
+		sw.Write([]byte("missing"))
+	}))
+	defer srv.Close()
+
+	var informational []int
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, _ textproto.MIMEHeader) error {
+		informational = append(informational, code)
+		return nil
+	}}
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if len(informational) != 1 || informational[0] != http.StatusEarlyHints {
+		t.Errorf("informational responses = %v, want [103]", informational)
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("visitor got status %d, want %d", resp.StatusCode, http.StatusNotFound)
+	}
+	if sw.status != http.StatusNotFound {
+		t.Errorf("captured status = %d, want %d", sw.status, http.StatusNotFound)
+	}
 }
 
 func TestRedirectToWarningPage(t *testing.T) {
